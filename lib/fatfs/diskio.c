@@ -65,51 +65,47 @@ DRESULT disk_read(BYTE	pdrv, /* Physical drive nmuber to identify the drive */
 				  UINT	count /* Number of sectors to read */
 )
 {
-	u32 blkread, read_pos, first, last, chunk, bytes;
-
 	if (pdrv || !count)
 		return RES_PARERR;
 	if (Stat & STA_NOINIT)
 		return RES_NOTRDY;
 
-	first = sector;
-	last  = sector + count;
-	bytes = count * FF_MIN_SS;
-
-	trace("FATFS: read %" PRIu32 " sectors at %" PRIu32 "\r\n", (uint32_t)count, first);
+	trace("FATFS: read %" PRIu32 " sectors at %" PRIu32 "\r\n", (uint32_t)count, (uint32_t)sector);
 
 #ifdef CONFIG_FATFS_CACHE_SIZE
-	// Read starts in cache but overflows
-	if (first >= cache_first && first < cache_last && last > cache_last) {
-		chunk = (cache_last - first) * FF_MIN_SS;
-		memcpy(buff, cache + (first - cache_first) * FF_MIN_SS, chunk);
-		buff += chunk;
-		first += (cache_last - first);
-		trace("FATFS: chunk %" PRIu32 " first %" PRIu32 "\r\n", (uint32_t)chunk, first);
-	}
+	u32 first = sector;
+	u32 left  = count;
 
-	// Read is NOT in the cache
-	if (last > cache_last || first < cache_first) {
-		trace("FATFS: if %" PRIu32 " > %" PRIu32 " || %" PRIu32 " < %" PRIu32 "\r\n", last, cache_last, first,
-			  cache_first);
+	// A read may start in the cached window and end after it, so it is served
+	// window by window. Each pass copies only what the window holds: copying
+	// the whole request after a refill writes past the caller's buffer.
+	while (left > 0U) {
+		if (first < cache_first || first >= cache_last) {
+			const u32 read_pos = (first / cache_size) * cache_size; // TODO: check with card max capacity
+			const u32 blkread  = sdmmc_blk_read(&card0, cache, read_pos, cache_size);
 
-		read_pos	= (first / cache_size) * cache_size; // TODO: check with card max capacity
-		cache_first = read_pos;
-		cache_last	= read_pos + cache_size;
-		blkread		= sdmmc_blk_read(&card0, cache, read_pos, cache_size);
-
-		if (blkread != cache_size) {
-			warning("FATFS: MMC read %" PRIu32 "/%" PRIu32 " blocks\r\n", blkread, cache_size);
-			return RES_ERROR;
+			if (blkread != cache_size) {
+				// Nothing valid is cached any more
+				cache_first = 0xFFFFFFFF - cache_size;
+				cache_last	= 0xFFFFFFFF;
+				warning("FATFS: MMC read %" PRIu32 "/%" PRIu32 " blocks\r\n", blkread, cache_size);
+				return RES_ERROR;
+			}
+			cache_first = read_pos;
+			cache_last	= read_pos + cache_size;
+			trace("FATFS: cached %" PRIu32 " sectors at [%" PRIu32 "-%" PRIu32 "]\r\n", blkread, cache_first,
+				  cache_last);
 		}
-		trace("FATFS: cached %" PRIu32 " sectors (%" PRIu32 "KB) at %" PRIu32 "/[%" PRIu32 "-%" PRIu32 "]\r\n", blkread,
-			  (blkread * FF_MIN_SS) / 1024, first, read_pos, read_pos + cache_size);
-	}
 
-	// Copy from read cache to output buffer
-	trace("FATFS: copy %" PRIu32 " from 0x%p to 0x%p\r\n", bytes, (void *)(cache + ((first - cache_first) * FF_MIN_SS)),
-		  (void *)buff);
-	memcpy(buff, (cache + ((first - cache_first) * FF_MIN_SS)), bytes);
+		u32 n = cache_last - first;
+		if (n > left) {
+			n = left;
+		}
+		memcpy(buff, cache + ((first - cache_first) * FF_MIN_SS), n * FF_MIN_SS);
+		buff += n * FF_MIN_SS;
+		first += n;
+		left -= n;
+	}
 
 	return RES_OK;
 #else

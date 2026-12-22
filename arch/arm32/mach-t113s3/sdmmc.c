@@ -721,6 +721,10 @@ static bool sdmmc_detect(sdhci_t *hci, sdmmc_t *card)
 		}
 	}
 
+	// CMD16 is illegal in DDR mode, where the block length is always 512 bytes
+	if (hci->clock_wanted == MMC_CLK_50M_DDR)
+		return TRUE;
+
 	cmd.idx		 = MMC_SET_BLOCKLEN;
 	cmd.arg		 = card->read_bl_len;
 	cmd.resptype = MMC_RSP_R1;
